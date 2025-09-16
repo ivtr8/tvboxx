@@ -5,57 +5,71 @@ import api from '../utils/api';
 import toast from 'react-hot-toast';
 
 interface DeviceOnboardingProps {
-  onComplete: (deviceId: number) => void;
+  onComplete: (deviceId: number, token: string) => void;
 }
 
 const DeviceOnboarding: React.FC<DeviceOnboardingProps> = ({ onComplete }) => {
-  const [deviceId, setDeviceId] = useState('');
   const [deviceName, setDeviceName] = useState('');
+  const [deviceUuid, setDeviceUuid] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+
+  // Generate UUID on component mount
+  useEffect(() => {
+    // Check if UUID already exists
+    const existingUuid = localStorage.getItem('device_uuid');
+    if (existingUuid) {
+      setDeviceUuid(existingUuid);
+    } else {
+      // Generate new UUID
+      const newUuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+        const r = Math.random() * 16 | 0;
+        const v = c == 'x' ? r : (r & 0x3 | 0x8);
+        return v.toString(16);
+      });
+      setDeviceUuid(newUuid);
+      localStorage.setItem('device_uuid', newUuid);
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     
-    const numericDeviceId = parseInt(deviceId, 10);
-    
-    if (!numericDeviceId || numericDeviceId <= 0) {
-      setError('Por favor, insira um ID de dispositivo válido (número positivo)');
+    if (!deviceName.trim()) {
+      setError('Por favor, insira um nome para o dispositivo');
       return;
     }
 
     setIsLoading(true);
 
     try {
-      // Validate device ID with server
-      const response = await api.post('/devices/device/register', {
-        deviceId: numericDeviceId,
-        name: deviceName || `Dispositivo ${numericDeviceId}`,
-        location: 'Não especificado', // Campo obrigatório para o backend
-        userAgent: navigator.userAgent,
-        screen: {
-          width: screen.width,
-          height: screen.height,
-          colorDepth: screen.colorDepth,
-        },
+      // Register device with server
+      const response = await api.post('/devices/register', {
+        device_uuid: deviceUuid,
+        name: deviceName.trim(),
+        model: navigator.userAgent,
+        tenant_id: 1 // Default tenant
       });
 
       if (response.data.success) {
-        // Save device ID locally
-        await deviceStorage.saveDeviceId(numericDeviceId, deviceName);
+        const { device, token } = response.data;
+        
+        // Save device info and token locally
+        localStorage.setItem('device_token', token);
+        localStorage.setItem('device_id', device.id.toString());
+        localStorage.setItem('device_name', device.name);
+        await deviceStorage.saveDeviceId(device.id, device.name);
         
         toast.success('Dispositivo registrado com sucesso!');
-        onComplete(numericDeviceId);
+        onComplete(device.id, token);
       } else {
         setError(response.data.message || 'Erro ao registrar dispositivo');
       }
     } catch (error: any) {
       console.error('Registration error:', error);
       
-      if (error.response?.status === 409) {
-        setError('Este ID de dispositivo já está em uso');
-      } else if (error.response?.status === 403) {
+      if (error.response?.status === 403) {
         setError('Este dispositivo foi bloqueado pelo administrador');
       } else {
         setError(error.response?.data?.message || 'Erro ao conectar com o servidor');
@@ -67,6 +81,10 @@ const DeviceOnboarding: React.FC<DeviceOnboardingProps> = ({ onComplete }) => {
 
   const handleReset = () => {
     if (confirm('Tem certeza que deseja resetar este dispositivo? Todos os dados locais serão perdidos.')) {
+      localStorage.removeItem('device_token');
+      localStorage.removeItem('device_id');
+      localStorage.removeItem('device_name');
+      localStorage.removeItem('device_uuid');
       deviceStorage.clearDeviceId();
       window.location.reload();
     }
@@ -89,35 +107,36 @@ const DeviceOnboarding: React.FC<DeviceOnboardingProps> = ({ onComplete }) => {
 
         <form onSubmit={handleSubmit} className="space-y-6">
           <div>
-            <label htmlFor="deviceId" className="block text-sm font-medium text-gray-700 mb-2">
-              ID do Dispositivo *
-            </label>
-            <input
-              type="number"
-              id="deviceId"
-              value={deviceId}
-              onChange={(e) => setDeviceId(e.target.value)}
-              className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-lg text-center"
-              placeholder="Ex: 123"
-              required
-              min="1"
-              disabled={isLoading}
-            />
-          </div>
-
-          <div>
             <label htmlFor="deviceName" className="block text-sm font-medium text-gray-700 mb-2">
-              Nome do Dispositivo (opcional)
+              Nome do Dispositivo *
             </label>
             <input
               type="text"
               id="deviceName"
               value={deviceName}
               onChange={(e) => setDeviceName(e.target.value)}
-              className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-lg text-center"
               placeholder="Ex: TV Recepção"
+              required
               disabled={isLoading}
+              maxLength={100}
             />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">
+              UUID do Dispositivo
+            </label>
+            <input
+              type="text"
+              value={deviceUuid}
+              className="w-full px-4 py-3 border border-gray-300 rounded-lg bg-gray-50 text-gray-600 text-sm"
+              disabled
+              readOnly
+            />
+            <p className="text-xs text-gray-500 mt-1">
+              UUID único gerado automaticamente para este dispositivo
+            </p>
           </div>
 
           {error && (
@@ -129,7 +148,7 @@ const DeviceOnboarding: React.FC<DeviceOnboardingProps> = ({ onComplete }) => {
 
           <button
             type="submit"
-            disabled={isLoading || !deviceId}
+            disabled={isLoading || !deviceName.trim()}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-medium py-3 px-4 rounded-lg transition-colors flex items-center justify-center"
           >
             {isLoading ? (

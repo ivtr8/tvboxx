@@ -18,10 +18,12 @@ import { rateLimiter } from './middleware/rateLimiter.js';
 import authRoutes from './routes/auth.js';
 import devicesRoutes from './routes/devices.js';
 import contentRoutes from './routes/content.js';
+import playlistsRoutes from './routes/playlists.js';
+import playerRoutes from './routes/player.js';
 import systemRoutes from './routes/system.js';
 
 // Importar WebSocket
-import { initializeWebSocket } from './websocket/index.js';
+import { setupSocketIO } from './websocket/socketHandler.js';
 
 // Configurar variáveis de ambiente
 dotenv.config();
@@ -75,6 +77,8 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.use('/api/auth', authRoutes);
 app.use('/api/devices', devicesRoutes);
 app.use('/api/content', contentRoutes);
+app.use('/api/playlists', playlistsRoutes);
+app.use('/api/player', playerRoutes);
 app.use('/api/system', systemRoutes);
 
 // Rota de health check
@@ -99,8 +103,11 @@ app.get('/', (req, res) => {
 // Middleware de tratamento de erros (deve ser o último)
 app.use(errorHandler);
 
-// Inicializar WebSocket
-initializeWebSocket(io);
+// Inicializar WebSocket e armazenar referência
+const { devicesNS, adminNS, broadcastToDevice, broadcastToAdmins } = setupSocketIO(io);
+
+// Store io instance in app for access in routes
+app.set('io', io);
 
 // Função para inicializar o servidor
 async function startServer() {

@@ -1,13 +1,53 @@
 import express from 'express';
 import { db } from '../config/database.js';
-import { broadcastToDevice, broadcastToAdmins } from '../websocket/socketHandler.js';
 import { authenticateToken, optionalAuth } from '../middleware/auth.js';
+import DeviceService from '../services/deviceService.js';
 
 
 const router = express.Router();
 
-// Rotas públicas para dispositivos (sem autenticação)
+// Device registration endpoint (public - no auth required)
 router.post('/register', async (req, res) => {
+  try {
+    const { device_uuid, name, model, tenant_id } = req.body;
+
+    if (!device_uuid || !tenant_id) {
+      return res.status(400).json({
+        success: false,
+        error: 'device_uuid and tenant_id are required'
+      });
+    }
+
+    const result = await DeviceService.registerDevice({
+      device_uuid,
+      name,
+      model,
+      tenant_id
+    });
+
+    // Notify admins if new device
+    if (result.isNew && req.app.get('io')) {
+      req.app.get('io').broadcastToAdmins('device:registered', {
+        device: result.device
+      });
+    }
+
+    res.status(result.isNew ? 201 : 200).json({
+      success: true,
+      device: result.device,
+      token: result.token
+    });
+  } catch (error) {
+    console.error('Device registration error:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// Rotas públicas para dispositivos (sem autenticação)
+router.post('/legacy-register', async (req, res) => {
   try {
     const { name, location, mac_address } = req.body;
     const tenantId = 1; // Default tenant for device registration

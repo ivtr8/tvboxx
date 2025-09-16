@@ -1,291 +1,187 @@
-import { db } from '../config/database.js';
-
-const deviceConnections = new Map();
-const adminConnections = new Map();
+import jwt from 'jsonwebtoken';
+import DeviceService from '../services/deviceService.js';
 
 export const setupSocketIO = (io) => {
-  io.on('connection', (socket) => {
-    console.log('New Socket.IO connection:', socket.id);
+  // Create namespaces
+  const devicesNS = io.of('/devices');
+  const adminNS = io.of('/admin');
 
-    // Handle device registration
-    socket.on('device:register', async (data) => {
-      try {
-        const { deviceId } = data;
-        
-        if (!deviceId) {
-          socket.emit('error', { message: 'Device ID required' });
-          return;
-        }
-
-        // Verify device exists and is active
-        const [devices] = await db.execute(
-          'SELECT * FROM devices WHERE device_id = ?',
-          [deviceId]
-        );
-
-        if (devices.length === 0) {
-          socket.emit('error', { message: 'Device not found' });
-          return;
-        }
-
-        const device = devices[0];
-        
-        if (device.status === 'blocked') {
-          socket.emit('device:blocked', { deviceId });
-          return;
-        }
-
-        // Register device connection
-        deviceConnections.set(deviceId, {
-          socket,
-          deviceId,
-          lastSeen: new Date(),
-          device
-        });
-
-        // Update device last seen
-        await db.execute(
-          'UPDATE devices SET last_seen = CURRENT_TIMESTAMP WHERE device_id = ?',
-          [deviceId]
-        );
-
-        socket.join(`device:${deviceId}`);
-        socket.emit('device:registered', { deviceId });
-
-        console.log(`Device ${deviceId} registered`);
-
-        // Notify admins
-        io.to('admin').emit('device:online', {
-          deviceId,
-          name: device.name
-        });
-
-      } catch (error) {
-        console.error('Device register error:', error);
-        socket.emit('error', { message: 'Registration failed' });
+  // Device namespace authentication
+  devicesNS.use(async (socket, next) => {
+    try {
+      const token = socket.handshake.auth?.token || socket.handshake.query?.token;
+      
+      if (!token) {
+        return next(new Error('No token provided'));
       }
+
+      const payload = jwt.verify(token, process.env.JWT_SECRET_DEVICE || process.env.JWT_SECRET);
+      
+      if (payload.role !== 'device') {
+        return next(new Error('Invalid token role'));
+      }
+
+      socket.data.deviceId = payload.device_id;
+      socket.data.deviceUuid = payload.device_uuid;
+      socket.data.tenantId = payload.tenant_id;
+      
+      return next();
+    } catch (err) {
+      console.error('Device socket auth error:', err);
+      return next(new Error('Unauthorized'));
+    }
+  });
+
+  // Admin namespace authentication
+  adminNS.use(async (socket, next) => {
+    try {
+      const token = socket.handshake.auth?.token || socket.handshake.query?.token;
+      
+      if (!token) {
+        return next(new Error('No token provided'));
+      }
+
+      const payload = jwt.verify(token, process.env.JWT_SECRET || process.env.JWT_SECRET_ADMIN);
+      
+      if (payload.role !== 'admin' && payload.role !== 'user') {
+        return next(new Error('Invalid token role'));
+      }
+
+      socket.data.userId = payload.userId;
+      socket.data.tenantId = payload.tenant_id;
+      
+      return next();
+    } catch (err) {
+      console.error('Admin socket auth error:', err);
+      return next(new Error('Unauthorized'));
+    }
+  });
+
+  // Device connections
+  devicesNS.on('connection', async (socket) => {
+    const deviceId = socket.data.deviceId;
+    const deviceUuid = socket.data.deviceUuid;
+    
+    console.log(`Device connected: ${deviceId} (${deviceUuid})`);
+    
+    // Register device socket
+    DeviceService.markConnected(deviceId, socket.id);
+    
+    // Notify admins
+    adminNS.emit('device:connected', {
+      device_id: deviceId,
+      device_uuid: deviceUuid,
+      last_seen: new Date().toISOString()
     });
 
-    // Handle admin registration
-    socket.on('admin:register', () => {
-      adminConnections.set(socket.id, {
-        socket,
-        registeredAt: new Date()
-      });
-
-      socket.join('admin');
-      socket.emit('admin:registered');
-      console.log('Admin registered:', socket.id);
-    });
-
-    // Handle device heartbeat
-    socket.on('device:heartbeat', async (data) => {
+    // Handle heartbeat
+    socket.on('heartbeat', async (data) => {
       try {
-        const { deviceId, currentItem, playlistVersion, isOnline, cacheSize } = data;
-
-        if (deviceConnections.has(deviceId)) {
-          const connection = deviceConnections.get(deviceId);
-          connection.lastSeen = new Date();
-
-          // Log heartbeat
-          await db.execute(
-            'INSERT INTO device_logs (device_id, event_type, data) VALUES (?, ?, ?)',
-            [deviceId, 'heartbeat', JSON.stringify({
-              currentItem,
-              playlistVersion,
-              isOnline,
-              cacheSize,
-              timestamp: new Date().toISOString()
-            })]
-          );
-
-          // Update device last seen
-          await db.execute(
-            'UPDATE devices SET last_seen = CURRENT_TIMESTAMP WHERE device_id = ?',
-            [deviceId]
-          );
-        }
+        await DeviceService.updateLastSeen(deviceId);
+        
+        // Broadcast device status to admins
+        adminNS.emit('device:status', {
+          device_id: deviceId,
+          status: 'online',
+          ...data,
+          timestamp: new Date().toISOString()
+        });
       } catch (error) {
         console.error('Heartbeat error:', error);
       }
     });
 
     // Handle playback events
-    socket.on('device:playback', async (data) => {
-      try {
-        const { deviceId, itemId, type, action, timestamp } = data;
-
-        // Log playback event
-        await db.execute(
-          'INSERT INTO device_logs (device_id, event_type, data) VALUES (?, ?, ?)',
-          [deviceId, 'playback', JSON.stringify({
-            itemId,
-            type,
-            action,
-            timestamp
-          })]
-        );
-
-        // Notify admins
-        io.to('admin').emit('device:playback', data);
-
-      } catch (error) {
-        console.error('Playback log error:', error);
-      }
+    socket.on('playback:event', (data) => {
+      adminNS.emit('device:playback', {
+        device_id: deviceId,
+        ...data,
+        timestamp: new Date().toISOString()
+      });
     });
 
-    // Handle device errors
-    socket.on('device:error', async (data) => {
-      try {
-        const { deviceId, error, timestamp } = data;
+    // Handle errors
+    socket.on('error:report', (data) => {
+      console.error(`Device ${deviceId} error:`, data);
+      adminNS.emit('device:error', {
+        device_id: deviceId,
+        ...data,
+        timestamp: new Date().toISOString()
+      });
+    });
 
-        // Log error
-        await db.execute(
-          'INSERT INTO device_logs (device_id, event_type, data) VALUES (?, ?, ?)',
-          [deviceId, 'error', JSON.stringify({
-            error,
-            timestamp
-          })]
-        );
+    // Handle disconnect
+    socket.on('disconnect', (reason) => {
+      console.log(`Device disconnected: ${deviceId} (${reason})`);
+      DeviceService.markDisconnected(deviceId);
+      
+      adminNS.emit('device:disconnected', {
+        device_id: deviceId,
+        reason,
+        timestamp: new Date().toISOString()
+      });
+    });
+  });
 
-        // Notify admins
-        io.to('admin').emit('device:error', data);
+  // Admin connections
+  adminNS.on('connection', (socket) => {
+    const userId = socket.data.userId;
+    console.log(`Admin connected: ${userId}`);
 
-      } catch (error) {
-        console.error('Error log error:', error);
-      }
+    socket.emit('admin:connected', {
+      message: 'Connected to admin namespace',
+      timestamp: new Date().toISOString()
     });
 
     // Handle admin commands
-    socket.on('admin:block_device', async (data) => {
+    socket.on('device:command', async (data) => {
+      const { device_id, command } = data;
+      
       try {
-        const { deviceId } = data;
-
-        // Update device status
-        await db.execute(
-          'UPDATE devices SET status = ? WHERE device_id = ?',
-          ['blocked', deviceId]
-        );
-
-        // Notify device
-        io.to(`device:${deviceId}`).emit('device:blocked', { deviceId });
-
-        // Notify other admins
-        socket.to('admin').emit('device:blocked', { deviceId });
-
-        console.log(`Device ${deviceId} blocked`);
-
-      } catch (error) {
-        console.error('Block device error:', error);
-      }
-    });
-
-    socket.on('admin:unblock_device', async (data) => {
-      try {
-        const { deviceId } = data;
-
-        // Update device status
-        await db.execute(
-          'UPDATE devices SET status = ? WHERE device_id = ?',
-          ['active', deviceId]
-        );
-
-        // Notify device
-        io.to(`device:${deviceId}`).emit('device:unblocked', { deviceId });
-
-        // Notify other admins
-        socket.to('admin').emit('device:unblocked', { deviceId });
-
-        console.log(`Device ${deviceId} unblocked`);
-
-      } catch (error) {
-        console.error('Unblock device error:', error);
-      }
-    });
-
-    // Handle playlist updates
-    socket.on('admin:update_playlist', async (data) => {
-      try {
-        const { deviceId } = data;
-
-        // Notify device about playlist update
-        io.to(`device:${deviceId}`).emit('playlist:updated', {
-          deviceId,
-          timestamp: new Date().toISOString()
-        });
-
-        console.log(`Playlist updated for device ${deviceId}`);
-
-      } catch (error) {
-        console.error('Update playlist error:', error);
-      }
-    });
-
-    // Handle disconnection
-    socket.on('disconnect', (reason) => {
-      console.log('Socket disconnected:', socket.id, reason);
-
-      // Remove from device connections
-      for (const [deviceId, connection] of deviceConnections) {
-        if (connection.socket.id === socket.id) {
-          deviceConnections.delete(deviceId);
-          
-          // Notify admins
-          io.to('admin').emit('device:offline', { deviceId });
-          break;
+        const deviceSocketId = DeviceService.getDeviceSocket(device_id);
+        
+        if (deviceSocketId) {
+          const deviceSocket = devicesNS.sockets.get(deviceSocketId);
+          if (deviceSocket) {
+            deviceSocket.emit('command', command);
+            socket.emit('command:sent', { device_id, success: true });
+          } else {
+            socket.emit('command:sent', { device_id, success: false, error: 'Device socket not found' });
+          }
+        } else {
+          socket.emit('command:sent', { device_id, success: false, error: 'Device not connected' });
         }
+      } catch (error) {
+        console.error('Device command error:', error);
+        socket.emit('command:sent', { device_id, success: false, error: error.message });
       }
-
-      // Remove from admin connections
-      adminConnections.delete(socket.id);
     });
 
-    // Handle ping/pong for connection health
-    socket.on('ping', () => {
-      socket.emit('pong');
+    socket.on('disconnect', (reason) => {
+      console.log(`Admin disconnected: ${userId} (${reason})`);
     });
   });
 
-  // Cleanup offline devices periodically
-  setInterval(async () => {
-    const now = new Date();
-    const timeout = 5 * 60 * 1000; // 5 minutes
-
-    for (const [deviceId, connection] of deviceConnections) {
-      if (now - connection.lastSeen > timeout) {
-        console.log(`Device ${deviceId} timed out`);
-        
-        deviceConnections.delete(deviceId);
-        
-        // Notify admins
-        io.to('admin').emit('device:offline', { deviceId });
+  // Utility functions for broadcasting
+  const broadcastToDevice = (deviceId, event, data) => {
+    const deviceSocketId = DeviceService.getDeviceSocket(deviceId);
+    if (deviceSocketId) {
+      const deviceSocket = devicesNS.sockets.get(deviceSocketId);
+      if (deviceSocket) {
+        deviceSocket.emit(event, data);
+        return true;
       }
     }
-  }, 60000); // Check every minute
-};
+    return false;
+  };
 
-// Export functions for use in routes
-export const broadcastToDevice = (deviceId, message) => {
-  const connection = deviceConnections.get(deviceId);
-  if (connection && connection.socket.connected) {
-    connection.socket.emit(message.type, message.data);
-    return true;
-  }
-  return false;
-};
+  const broadcastToAdmins = (event, data) => {
+    adminNS.emit(event, data);
+  };
 
-export const broadcastToAdmins = (message) => {
-  adminConnections.forEach(connection => {
-    if (connection.socket.connected) {
-      connection.socket.emit(message.type, message.data);
-    }
-  });
-};
+  // Export broadcast functions
+  io.broadcastToDevice = broadcastToDevice;
+  io.broadcastToAdmins = broadcastToAdmins;
 
-export const getConnectedDevices = () => {
-  return Array.from(deviceConnections.keys());
-};
-
-export const getDeviceConnection = (deviceId) => {
-  return deviceConnections.get(deviceId);
+  return { devicesNS, adminNS, broadcastToDevice, broadcastToAdmins };
 };

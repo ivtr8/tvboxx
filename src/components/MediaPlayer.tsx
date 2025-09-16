@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { deviceStorage } from '../utils/deviceStorage';
-import { wsManager } from '../utils/websocket';
+import { connectWebSocket } from '../utils/websocket';
 import api from '../utils/api';
 import toast from 'react-hot-toast';
 
@@ -25,6 +25,7 @@ const MediaPlayer: React.FC<MediaPlayerProps> = ({ deviceId, isBlocked }) => {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [socket, setSocket] = useState<any>(null);
   
   // Refs for double buffering
   const currentVideoRef = useRef<HTMLVideoElement>(null);
@@ -44,16 +45,27 @@ const MediaPlayer: React.FC<MediaPlayerProps> = ({ deviceId, isBlocked }) => {
       
       // Try to load from server first
       if (isOnline) {
-        const response = await api.get(`/content/public/content?deviceId=${deviceId}`);
+        // Get device token
+        const token = localStorage.getItem('device_token');
+        if (!token) {
+          throw new Error('No device token found');
+        }
+
+        const response = await api.get(`/player/${deviceId}/manifest`, {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+        
         const serverPlaylist = response.data.data || [];
         
-        // Transform content to playlist format
-        const transformedPlaylist = serverPlaylist.map((item: any, index: number) => ({
-          id: item.id,
-          type: item.type === 'video' ? 'video' : 'image',
+        // Transform manifest to playlist format
+        const transformedPlaylist = serverPlaylist.map((item: any) => ({
+          id: item.content_id,
+          type: item.type,
           url: item.url,
-          duration_seconds: item.duration || (item.type === 'video' ? 30 : 10),
-          order: index + 1,
+          duration_seconds: item.duration_seconds,
+          order: item.playlist_id,
           active: true,
           checksum: item.checksum
         }));
@@ -84,6 +96,89 @@ const MediaPlayer: React.FC<MediaPlayerProps> = ({ deviceId, isBlocked }) => {
       setIsLoading(false);
     }
   }, [deviceId, isOnline]);
+
+  // Initialize WebSocket connection
+  useEffect(() => {
+    const initWebSocket = async () => {
+      try {
+        const token = localStorage.getItem('device_token');
+        if (!token) return;
+
+        const ws = connectWebSocket();
+        setSocket(ws);
+
+        // Connect to devices namespace with token
+        const deviceSocket = ws.io(`${ws.io.uri}/devices`, {
+          auth: { token }
+        });
+
+        deviceSocket.on('connect', () => {
+          console.log('Device connected to WebSocket');
+          
+          // Send heartbeat every 30 seconds
+          const heartbeatInterval = setInterval(() => {
+            deviceSocket.emit('heartbeat', {
+              currentItem: playlist[currentIndex]?.id || null,
+              playlistVersion: playlist.length,
+              isOnline,
+              timestamp: new Date().toISOString()
+            });
+          }, 30000);
+
+          // Cleanup on disconnect
+          deviceSocket.on('disconnect', () => {
+            clearInterval(heartbeatInterval);
+          });
+        });
+
+        // Listen for playlist updates
+        deviceSocket.on('playlist:update', (data) => {
+          console.log('Playlist update received:', data);
+          if (data.device_id === deviceId) {
+            loadPlaylist();
+          }
+        });
+
+        // Listen for commands
+        deviceSocket.on('command', (command) => {
+          console.log('Command received:', command);
+          handleCommand(command);
+        });
+
+        return () => {
+          deviceSocket.disconnect();
+        };
+      } catch (error) {
+        console.error('WebSocket initialization error:', error);
+      }
+    };
+
+    initWebSocket();
+  }, [deviceId, playlist, currentIndex, isOnline]);
+
+  // Handle remote commands
+  const handleCommand = (command: any) => {
+    switch (command.type) {
+      case 'play':
+        if (currentVideoRef.current) {
+          currentVideoRef.current.play();
+        }
+        break;
+      case 'pause':
+        if (currentVideoRef.current) {
+          currentVideoRef.current.pause();
+        }
+        break;
+      case 'next':
+        handleMediaEnd();
+        break;
+      case 'restart':
+        setCurrentIndex(0);
+        break;
+      default:
+        console.log('Unknown command:', command);
+    }
+  };
 
   // Preload media with caching
   const preloadMedia = useCallback(async (item: PlaylistItem): Promise<string> => {
@@ -145,16 +240,23 @@ const MediaPlayer: React.FC<MediaPlayerProps> = ({ deviceId, isBlocked }) => {
       }
 
       // Send playback event
-      wsManager.sendPlaybackEvent({
+      if (socket) {
+        socket.emit('playback:event', {
         itemId: currentItem.id,
         type: currentItem.type,
         action: 'started',
         timestamp: new Date().toISOString(),
       });
+      }
 
     } catch (error) {
       console.error('Error loading media:', error);
-      wsManager.sendError(error);
+      if (socket) {
+        socket.emit('error:report', {
+          error: error.message,
+          timestamp: new Date().toISOString()
+        });
+      }
     } finally {
       setIsPreloading(false);
     }
@@ -164,12 +266,14 @@ const MediaPlayer: React.FC<MediaPlayerProps> = ({ deviceId, isBlocked }) => {
   const handleMediaEnd = useCallback(() => {
     const currentItem = playlist[currentIndex];
     if (currentItem) {
-      wsManager.sendPlaybackEvent({
+      if (socket) {
+        socket.emit('playback:event', {
         itemId: currentItem.id,
         type: currentItem.type,
         action: 'ended',
         timestamp: new Date().toISOString(),
       });
+      }
     }
 
     // Move to next item
@@ -181,7 +285,12 @@ const MediaPlayer: React.FC<MediaPlayerProps> = ({ deviceId, isBlocked }) => {
     const handleEnded = () => handleMediaEnd();
     const handleError = (e: Event) => {
       console.error('Video error:', e);
-      wsManager.sendError(new Error('Video playback error'));
+      if (socket) {
+        socket.emit('error:report', {
+          error: 'Video playback error',
+          timestamp: new Date().toISOString()
+        });
+      }
       handleMediaEnd();
     };
 
@@ -226,20 +335,6 @@ const MediaPlayer: React.FC<MediaPlayerProps> = ({ deviceId, isBlocked }) => {
     };
   }, [loadPlaylist]);
 
-  // WebSocket event handlers
-  useEffect(() => {
-    const handlePlaylistUpdate = () => {
-      console.log('Playlist updated, reloading...');
-      loadPlaylist();
-    };
-
-    wsManager.on('playlist:updated', handlePlaylistUpdate);
-
-    return () => {
-      wsManager.off('playlist:updated', handlePlaylistUpdate);
-    };
-  }, [loadPlaylist]);
-
   // Image timer for duration
   useEffect(() => {
     const currentItem = playlist[currentIndex];
@@ -263,20 +358,6 @@ const MediaPlayer: React.FC<MediaPlayerProps> = ({ deviceId, isBlocked }) => {
       }
     };
   }, [currentMediaUrl, nextMediaUrl]);
-
-  // Send heartbeat
-  useEffect(() => {
-    const interval = setInterval(() => {
-      wsManager.sendHeartbeat({
-        currentItem: playlist[currentIndex]?.id || null,
-        playlistVersion: playlist.length,
-        isOnline,
-        cacheSize: 0, // Will be calculated async
-      });
-    }, 30000); // Every 30 seconds
-
-    return () => clearInterval(interval);
-  }, [playlist, currentIndex, isOnline]);
 
   if (isBlocked) {
     return (

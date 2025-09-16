@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Monitor, Wifi, WifiOff, AlertTriangle, Edit, Trash2, Power } from 'lucide-react';
+import { Plus, Monitor, Wifi, WifiOff, AlertTriangle, Edit, Trash2, Power, Grid3X3 } from 'lucide-react';
 import LoadingSpinner from '../../components/LoadingSpinner';
+import DeviceCard from '../../components/DeviceCard';
+import DeviceContentManager from '../../components/DeviceContentManager';
 import toast from 'react-hot-toast';
 import api from '../../utils/api';
 import { validateForm, VALIDATION_SCHEMAS, ValidationResult } from '../../utils/validation';
@@ -19,15 +21,14 @@ interface Device {
 
 const DevicesPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  const [showDetailModal, setShowDetailModal] = useState(false);
+  const [showContentManager, setShowContentManager] = useState(false);
   const [selectedDevice, setSelectedDevice] = useState<Device | null>(null);
   const [editingDevice, setEditingDevice] = useState<Device | null>(null);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [deviceToDelete, setDeviceToDelete] = useState<Device | null>(null);
-  const [deviceContent, setDeviceContent] = useState<any[]>([]);
-  const [showUploadModal, setShowUploadModal] = useState(false);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [newDevice, setNewDevice] = useState({
     nome: '',
@@ -45,26 +46,14 @@ const DevicesPage: React.FC = () => {
     queryKey: ['devices'],
     queryFn: async () => {
       const response = await api.get('/devices');
-      return response.data as Device[];
+      return response.data.data || response.data as Device[];
     }
   });
 
-  // Fetch device content
-  const fetchDeviceContent = async (deviceId: string) => {
-    try {
-      const response = await api.get(`/content/device/${deviceId}`);
-      setDeviceContent(response.data);
-    } catch (error) {
-      console.error('Erro ao buscar conteúdo do dispositivo:', error);
-      toast.error('Erro ao carregar conteúdo do dispositivo');
-    }
-  };
-
-  // Handle device card click
-  const handleDeviceClick = async (device: Device) => {
+  // Handle edit playlist
+  const handleEditPlaylist = (device: Device) => {
     setSelectedDevice(device);
-    await fetchDeviceContent(device.id);
-    setShowDetailModal(true);
+    setShowContentManager(true);
   };
 
   const addDeviceMutation = useMutation({
@@ -245,13 +234,39 @@ const DevicesPage: React.FC = () => {
           <h1 className="text-2xl font-bold text-gray-900">Dispositivos</h1>
           <p className="text-gray-600">Gerencie seus dispositivos de sinalização digital</p>
         </div>
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-lg transition-colors flex items-center"
-        >
-          <Plus className="h-4 w-4 mr-2" />
-          Adicionar Dispositivo
-        </button>
+        <div className="flex items-center space-x-3">
+          {/* View Mode Toggle */}
+          <div className="flex bg-gray-100 rounded-lg p-1">
+            <button
+              onClick={() => setViewMode('cards')}
+              className={`px-3 py-1 rounded-md text-sm font-medium transition-colors ${
+                viewMode === 'cards'
+                  ? 'bg-white text-gray-900 shadow-sm'
+                  : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Grid3X3 className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => setViewMode('table')}
+              className={`px-3 py-1 rounded-md text-sm font-medium transition-colors ${
+                viewMode === 'table'
+                  ? 'bg-white text-gray-900 shadow-sm'
+                  : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Monitor className="h-4 w-4" />
+            </button>
+          </div>
+          
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-lg transition-colors flex items-center"
+          >
+            <Plus className="h-4 w-4 mr-2" />
+            Adicionar Dispositivo
+          </button>
+        </div>
       </div>
 
       {/* Stats */}
@@ -300,91 +315,102 @@ const DevicesPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Devices List */}
-      <div className="bg-white rounded-lg shadow-md border border-gray-200">
-        <div className="px-6 py-4 border-b border-gray-200">
-          <h3 className="text-lg font-medium text-gray-900">Lista de Dispositivos</h3>
+      {/* Devices Display */}
+      {viewMode === 'cards' ? (
+        /* Cards View */
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+          {devices?.map((device) => (
+            <DeviceCard
+              key={device.id}
+              device={device}
+              onEditPlaylist={handleEditPlaylist}
+            />
+          ))}
         </div>
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Dispositivo
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Status
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Última Atividade
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Ações
-                </th>
-              </tr>
-            </thead>
-            <tbody className="bg-white divide-y divide-gray-200">
-              {devices?.map((device) => (
-                <tr key={device.id} className="hover:bg-gray-50">
-                  <td 
-                    className="px-6 py-4 whitespace-nowrap cursor-pointer"
-                    onClick={() => handleDeviceClick(device)}
-                  >
-                    <div className="flex items-center">
-                      <Monitor className="h-10 w-10 text-gray-400" />
-                      <div className="ml-4">
-                        <div className="text-sm font-medium text-gray-900">
-                          {device.nome}
-                        </div>
-                        <div className="text-sm text-gray-500">
-                          {device.localizacao}
+      ) : (
+        /* Table View */
+        <div className="bg-white rounded-lg shadow-md border border-gray-200">
+          <div className="px-6 py-4 border-b border-gray-200">
+            <h3 className="text-lg font-medium text-gray-900">Lista de Dispositivos</h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-gray-200">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    Dispositivo
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    Status
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    Última Atividade
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    Ações
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="bg-white divide-y divide-gray-200">
+                {devices?.map((device) => (
+                  <tr key={device.id} className="hover:bg-gray-50">
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      <div className="flex items-center">
+                        <Monitor className="h-10 w-10 text-gray-400" />
+                        <div className="ml-4">
+                          <div className="text-sm font-medium text-gray-900">
+                            {device.nome}
+                          </div>
+                          <div className="text-sm text-gray-500">
+                            {device.localizacao}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    {getStatusBadge(device.status)}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                    {new Date(device.ultima_atividade).toLocaleString('pt-BR')}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                    <div className="flex space-x-2">
-                      <button 
-                        onClick={() => handleEditDevice(device)}
-                        className="text-blue-600 hover:text-blue-900 p-1 rounded transition-colors"
-                        title="Editar dispositivo"
-                      >
-                        <Edit className="h-4 w-4" />
-                      </button>
-                      <button 
-                        onClick={() => handleTogglePower(device)}
-                        className={`p-1 rounded transition-colors ${
-                          device.status === 'online' 
-                            ? 'text-orange-600 hover:text-orange-900' 
-                            : 'text-green-600 hover:text-green-900'
-                        }`}
-                        title={device.status === 'online' ? 'Desligar dispositivo' : 'Ligar dispositivo'}
-                        disabled={toggleDevicePowerMutation.isPending}
-                      >
-                        <Power className="h-4 w-4" />
-                      </button>
-                      <button 
-                        onClick={() => handleDeleteDevice(device)}
-                        className="text-red-600 hover:text-red-900 p-1 rounded transition-colors"
-                        title="Remover dispositivo"
-                        disabled={deleteDeviceMutation.isPending}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      {getStatusBadge(device.status)}
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                      {new Date(device.ultima_atividade).toLocaleString('pt-BR')}
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
+                      <div className="flex space-x-2">
+                        <button 
+                          onClick={() => handleEditPlaylist(device)}
+                          className="text-blue-600 hover:text-blue-900 p-1 rounded transition-colors"
+                          title="Editar playlist"
+                        >
+                          <Edit className="h-4 w-4" />
+                        </button>
+                        <button 
+                          onClick={() => handleTogglePower(device)}
+                          className={`p-1 rounded transition-colors ${
+                            device.status === 'online' 
+                              ? 'text-orange-600 hover:text-orange-900' 
+                              : 'text-green-600 hover:text-green-900'
+                          }`}
+                          title={device.status === 'online' ? 'Desligar dispositivo' : 'Ligar dispositivo'}
+                          disabled={toggleDevicePowerMutation.isPending}
+                        >
+                          <Power className="h-4 w-4" />
+                        </button>
+                        <button 
+                          onClick={() => handleDeleteDevice(device)}
+                          className="text-red-600 hover:text-red-900 p-1 rounded transition-colors"
+                          title="Remover dispositivo"
+                          disabled={deleteDeviceMutation.isPending}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Add Device Modal */}
       {showAddModal && (
@@ -526,126 +552,16 @@ const DevicesPage: React.FC = () => {
         </div>
       )}
       
-      {/* Device Detail Modal */}
-      {showDetailModal && selectedDevice && (
-        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full z-50">
-          <div className="relative top-10 mx-auto p-5 border w-4/5 max-w-4xl shadow-lg rounded-md bg-white">
-            <div className="mt-3">
-              <div className="flex justify-between items-center mb-6">
-                <h3 className="text-xl font-medium text-gray-900">
-                  {selectedDevice.nome} - {selectedDevice.localizacao}
-                </h3>
-                <button
-                  onClick={() => setShowDetailModal(false)}
-                  className="text-gray-400 hover:text-gray-600"
-                >
-                  ×
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Device Info */}
-                <div className="bg-gray-50 p-4 rounded-lg">
-                  <h4 className="font-medium text-gray-900 mb-3">Informações do Dispositivo</h4>
-                  <div className="space-y-2">
-                    <p><span className="font-medium">Status:</span> {getStatusBadge(selectedDevice.status)}</p>
-                    <p><span className="font-medium">Última Atividade:</span> {new Date(selectedDevice.ultima_atividade).toLocaleString()}</p>
-                    <p><span className="font-medium">Criado em:</span> {new Date(selectedDevice.created_at).toLocaleString()}</p>
-                  </div>
-                </div>
-
-                {/* Content Management */}
-                <div className="bg-gray-50 p-4 rounded-lg">
-                  <div className="flex justify-between items-center mb-3">
-                    <h4 className="font-medium text-gray-900">Gerenciar Conteúdo</h4>
-                    <button
-                      onClick={() => setShowUploadModal(true)}
-                      className="bg-blue-600 hover:bg-blue-700 text-white text-sm px-3 py-1 rounded transition-colors"
-                    >
-                      Upload
-                    </button>
-                  </div>
-                  <div className="space-y-2 max-h-40 overflow-y-auto">
-                    {deviceContent.length > 0 ? (
-                      deviceContent.map((content, index) => (
-                        <div key={content.id} className="flex justify-between items-center p-2 bg-white rounded border">
-                          <div>
-                            <p className="font-medium text-sm">{content.nome}</p>
-                            <p className="text-xs text-gray-500">Ordem: {index + 1}</p>
-                          </div>
-                          <div className="flex space-x-1">
-                            <button className="text-blue-600 hover:text-blue-800 text-xs">↑</button>
-                            <button className="text-blue-600 hover:text-blue-800 text-xs">↓</button>
-                            <button className="text-red-600 hover:text-red-800 text-xs">×</button>
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <p className="text-gray-500 text-sm">Nenhum conteúdo configurado</p>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex justify-end mt-6">
-                <button
-                  onClick={() => setShowDetailModal(false)}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
-                >
-                  Fechar
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Upload Modal */}
-      {showUploadModal && (
-        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full z-50">
-          <div className="relative top-20 mx-auto p-5 border w-96 shadow-lg rounded-md bg-white">
-            <div className="mt-3">
-              <h3 className="text-lg font-medium text-gray-900 mb-4">
-                Upload de Conteúdo
-              </h3>
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Selecionar Arquivo
-                  </label>
-                  <input
-                    type="file"
-                    accept="image/*,video/*"
-                    className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Nome do Conteúdo
-                  </label>
-                  <input
-                    type="text"
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    placeholder="Nome para identificar o conteúdo"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end space-x-3 pt-4">
-                <button
-                  onClick={() => setShowUploadModal(false)}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
-                >
-                  Cancelar
-                </button>
-                <button
-                  className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
-                >
-                  Upload
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* Device Content Manager Modal */}
+      {selectedDevice && (
+        <DeviceContentManager
+          device={selectedDevice}
+          isOpen={showContentManager}
+          onClose={() => {
+            setShowContentManager(false);
+            setSelectedDevice(null);
+          }}
+        />
       )}
 
       {/* Delete Confirmation Dialog */}

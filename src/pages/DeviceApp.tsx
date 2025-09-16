@@ -2,48 +2,49 @@ import React, { useEffect, useState } from 'react';
 import DeviceOnboarding from '../components/DeviceOnboarding';
 import MediaPlayer from '../components/MediaPlayer';
 import { deviceStorage } from '../utils/deviceStorage';
-import { wsManager } from '../utils/websocket';
 import api from '../utils/api';
 
 const DeviceApp: React.FC = () => {
   const [deviceId, setDeviceId] = useState<number | null>(null);
   const [isBlocked, setIsBlocked] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [deviceToken, setDeviceToken] = useState<string | null>(null);
 
   useEffect(() => {
     const initializeDevice = async () => {
       try {
-        // Check if device is already registered
-        const storedDeviceId = await deviceStorage.getDeviceId();
+        // Check if device token exists
+        const storedToken = localStorage.getItem('device_token');
+        const storedDeviceId = localStorage.getItem('device_id');
         
-        if (storedDeviceId) {
-          // Validate device with server
+        if (storedToken && storedDeviceId) {
+          // Validate token with server
           try {
-            const response = await api.get(`/device/${storedDeviceId}/status`);
+            const response = await api.get(`/player/${storedDeviceId}/manifest`, {
+              headers: {
+                'Authorization': `Bearer ${storedToken}`
+              }
+            });
             
-            if (response.data.status === 'blocked') {
-              setIsBlocked(true);
-            } else if (response.data.status === 'active') {
-              setDeviceId(storedDeviceId);
-              
-              // Connect to WebSocket
-              await wsManager.connect();
-            } else {
-              // Device not found or invalid, clear local storage
-              await deviceStorage.clearDeviceId();
+            if (response.data.success) {
+              setDeviceId(parseInt(storedDeviceId));
+              setDeviceToken(storedToken);
             }
           } catch (error: any) {
             if (error.response?.status === 404) {
-              // Device not found, clear local storage
-              await deviceStorage.clearDeviceId();
+              // Device not found, clear storage
+              localStorage.removeItem('device_token');
+              localStorage.removeItem('device_id');
+              localStorage.removeItem('device_uuid');
             } else if (error.response?.status === 403) {
               // Device blocked
               setIsBlocked(true);
-              setDeviceId(storedDeviceId);
+              setDeviceId(parseInt(storedDeviceId));
             } else {
-              // Network error, try to use cached data
-              setDeviceId(storedDeviceId);
-              await wsManager.connect();
+              // Token invalid, clear storage
+              localStorage.removeItem('device_token');
+              localStorage.removeItem('device_id');
+              localStorage.removeItem('device_uuid');
             }
           }
         }
@@ -55,29 +56,11 @@ const DeviceApp: React.FC = () => {
     };
 
     initializeDevice();
-
-    // Setup WebSocket event handlers
-    const handleDeviceBlocked = () => {
-      setIsBlocked(true);
-    };
-
-    const handleDeviceUnblocked = () => {
-      setIsBlocked(false);
-    };
-
-    wsManager.on('device:blocked', handleDeviceBlocked);
-    wsManager.on('device:unblocked', handleDeviceUnblocked);
-
-    return () => {
-      wsManager.off('device:blocked', handleDeviceBlocked);
-      wsManager.off('device:unblocked', handleDeviceUnblocked);
-      wsManager.disconnect();
-    };
   }, []);
 
-  const handleOnboardingComplete = async (newDeviceId: number) => {
+  const handleOnboardingComplete = async (newDeviceId: number, token: string) => {
     setDeviceId(newDeviceId);
-    await wsManager.connect();
+    setDeviceToken(token);
   };
 
   if (isLoading) {
